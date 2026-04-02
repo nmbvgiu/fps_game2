@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>Web FPS : Training Ground</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #87CEEB; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #crosshair {
+            position: absolute; top: 50%; left: 50%;
+            width: 20px; height: 20px;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            transition: 0.1s ease-out; /* 조준 시 크기 변화 애니메이션 */
+        }
+        #crosshair::before, #crosshair::after {
+            content: ''; position: absolute; background: rgba(0, 0, 0, 0.7);
+        }
+        #crosshair::before { top: 9px; left: 0; width: 20px; height: 2px; }
+        #crosshair::after { top: 0; left: 9px; width: 2px; height: 20px; }
+        
+        #ui {
+            position: absolute; top: 20px; left: 20px;
+            color: #333; font-size: 24px; font-weight: bold;
+            text-shadow: 1px 1px 0 #fff; pointer-events: none;
+        }
+        
+        #blocker {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background-color: rgba(255,255,255,0.8);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: #333; cursor: pointer; z-index: 10;
+        }
+        #blocker h1 { font-size: 48px; color: #e74c3c; margin-bottom: 10px; }
+        #blocker p { font-size: 18px; color: #555; text-align: center; line-height: 1.6; font-weight: bold; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="ui">SCORE: <span id="scoreVal">0</span></div>
+    <div id="crosshair"></div>
+
+    <div id="blocker">
+        <h1>TRAINING GROUND</h1>
+        <p>화면을 클릭하여 훈련을 시작하세요.<br><br>
+        [W, A, S, D] : 이동 (A: 왼쪽, D: 오른쪽)<br>
+        [마우스] : 시점 회전<br>
+        [좌클릭 유지] : 자동 연사 (Auto Fire)<br>
+        [우클릭 유지] : 정조준 (Aim Down Sights)<br>
+        [ESC] : 일시정지</p>
+    </div>
+
+    <script>
+        // 1. 기본 설정 (맑은 하늘 배경)
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB); // 하늘색
+        scene.fog = new THREE.FogExp2(0x87CEEB, 0.015); 
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        // 우클릭 시 브라우저 메뉴 뜨는 것 방지
+        document.addEventListener('contextmenu', event => event.preventDefault());
+
+        // 2. 조명 (태양광 느낌)
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+        
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(50, 100, 50);
+        scene.add(dirLight);
+
+        // 3. 맵 (푸른 잔디 바닥)
+        const floorGeo = new THREE.PlaneGeometry(200, 200, 50, 50);
+        const floorMat = new THREE.MeshLambertMaterial({ color: 0x3b8526 });
+        const floor = new THREE.Mesh(floorGeo, floorMat);
+        floor.rotation.x = -Math.PI / 2;
+        scene.add(floor);
+
+        // 4. 무기 모델링 (조준을 위해 형태 개선)
+        const gunGroup = new THREE.Group();
+        const gunGeo = new THREE.BoxGeometry(0.05, 0.05, 0.4);
+        const gunMat = new THREE.MeshPhongMaterial({ color: 0x222222 });
+        const gun = new THREE.Mesh(gunGeo, gunMat);
+        gun.position.set(0, 0, 0);
+        
+        // 가늠자(조준점) 추가
+        const sightGeo = new THREE.BoxGeometry(0.01, 0.03, 0.01);
+        const sightMat = new THREE.MeshPhongMaterial({ color: 0xff0000 });
+        const sight = new THREE.Mesh(sightGeo, sightMat);
+        sight.position.set(0, 0.03, -0.15);
+        
+        gunGroup.add(gun);
+        gunGroup.add(sight);
+        
+        // 총의 기본 위치 (오른쪽 아래)
+        gunGroup.position.set(0.15, -0.15, -0.3);
+        camera.add(gunGroup);
+        scene.add(camera);
+
+        // 5. FPS 조작 제어
+        const blocker = document.getElementById('blocker');
+        const pitchObject = new THREE.Object3D();
+        pitchObject.add(camera);
+        const yawObject = new THREE.Object3D();
+        yawObject.position.y = 1.6; // 사람 눈높이
+        yawObject.add(pitchObject);
+        scene.add(yawObject);
+
+        document.addEventListener('click', () => {
+            if (document.pointerLockElement !== document.body) {
+                document.body.requestPointerLock();
+            }
+        });
+
+        document.addEventListener('pointerlockchange', () => {
+            if (document.pointerLockElement === document.body) {
+                blocker.style.display = 'none';
+            } else {
+                blocker.style.display = 'flex';
+                moveForward = moveBackward = moveLeft = moveRight = false;
+                isShooting = isAiming = false;
+            }
+        });
+
+        document.addEventListener('mousemove', (e) => {
+            if (document.pointerLockElement === document.body) {
+                // 조준 중일 때는 마우스 감도를 낮춰서 정밀 타격 가능하게 함
+                const sensitivity = isAiming ? 0.001 : 0.002;
+                yawObject.rotation.y -= e.movementX * sensitivity;
+                pitchObject.rotation.x -= e.movementY * sensitivity;
+                pitchObject.rotation.x = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitchObject.rotation.x));
+            }
+        });
+
+        // 6. 이동 변수
+        let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false;
+        const velocity = new THREE.Vector3();
+        const direction = new THREE.Vector3();
+
+        document.addEventListener('keydown', (e) => {
+            switch (e.code) {
+                case 'KeyW': moveForward = true; break;
+                case 'KeyA': moveLeft = true; break;  // A: 왼쪽
+                case 'KeyS': moveBackward = true; break;
+                case 'KeyD': moveRight = true; break; // D: 오른쪽
+            }
+        });
+        document.addEventListener('keyup', (e) => {
+            switch (e.code) {
+                case 'KeyW': moveForward = false; break;
+                case 'KeyA': moveLeft = false; break;
+                case 'KeyS': moveBackward = false; break;
+                case 'KeyD': moveRight = false; break;
+            }
+        });
+
+        // 7. 연사 및 조준 상태 변수
+        let isShooting = false;
+        let isAiming = false;
+        let lastShootTime = 0;
+        const fireRate = 100; // 100ms마다 한 발 발사 (1초에 10발)
+
+        const crosshair = document.getElementById('crosshair');
+
+        document.addEventListener('mousedown', (e) => {
+            if (document.pointerLockElement !== document.body) return;
+            if (e.button === 0) isShooting = true; // 좌클릭: 연사 시작
+            if (e.button === 2) isAiming = true;   // 우클릭: 조준 시작
+        });
+
+        document.addEventListener('mouseup', (e) => {
+            if (e.button === 0) isShooting = false;
+            if (e.button === 2) isAiming = false;
+        });
+
+        // 8. 사람 모형(마네킹) 적 시스템
+        const enemies = [];
+        let score = 0;
+        const scoreUI = document.getElementById('scoreVal');
+
+        function createEnemy() {
+            const group = new THREE.Group();
+            const mat = new THREE.MeshLambertMaterial({ color: 0xe74c3c }); // 빨간색 마네킹
+            
+            // 머리
+            const head = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.4, 0.4), mat);
+            head.position.y = 1.6;
+            // 몸통
+            const body = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.8, 0.3), mat);
+            body.position.y = 1.0;
+            // 다리
+            const legGeo = new THREE.BoxGeometry(0.2, 0.6, 0.2);
+            const legL = new THREE.Mesh(legGeo, mat); legL.position.set(-0.15, 0.3, 0);
+            const legR = new THREE.Mesh(legGeo, mat); legR.position.set(0.15, 0.3, 0);
+
+            group.add(head, body, legL, legR);
+            
+            // 위치 랜덤 지정
+            group.position.set(
+                (Math.random() - 0.5) * 60,
+                0,
+                (Math.random() - 0.5) * 60
+            );
+            
+            // 플레이어 근처에는 안 생기게
+            if(group.position.distanceTo(yawObject.position) < 15) {
+                group.position.z -= 20;
+            }
+
+            // 개별 움직임 속성을 부여
+            group.userData = {
+                speed: 1 + Math.random() * 2,
+                angle: Math.random() * Math.PI * 2,
+                bobbing: Math.random() * 10
+            };
+
+            scene.add(group);
+            enemies.push(group);
+        }
+
+        for(let i=0; i<12; i++) createEnemy();
+
+        // 9. 사격 함수 (연사 지원)
+        const raycaster = new THREE.Raycaster();
+        
+        function shoot() {
+            // 반동 효과 (시각적)
+            gunGroup.position.z = -0.25;
+            setTimeout(() => { gunGroup.position.z = isAiming ? -0.2 : -0.3; }, 50);
+
+            // 카메라 정중앙으로 레이저 발사
+            raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+            
+            // 그룹(사람) 내부의 파츠(머리, 몸통 등)까지 검사
+            const intersects = raycaster.intersectObjects(enemies, true);
+
+            // 탄환 궤적 효과 (노란색)
+            const tracerMat = new THREE.LineBasicMaterial({ color: 0xffd700, linewidth: 2 });
+            // 조준 상태에 따라 총구 위치 보정
+            const startPoint = isAiming 
+                ? new THREE.Vector3(0, -0.05, -0.5).applyMatrix4(camera.matrixWorld)
+                : new THREE.Vector3(0.15, -0.15, -0.5).applyMatrix4(camera.matrixWorld);
+            
+            const tracerGeo = new THREE.BufferGeometry().setFromPoints([
+                startPoint,
+                raycaster.ray.at(100, new THREE.Vector3())
+            ]);
+            const tracer = new THREE.Line(tracerGeo, tracerMat);
+            scene.add(tracer);
+            setTimeout(() => { scene.remove(tracer); }, 50);
+
+            if (intersects.length > 0) {
+                // 부위(Mesh)를 맞췄으므로 그 부모인 Group을 찾음
+                const hitMesh = intersects[0].object;
+                const hitEnemy = hitMesh.parent; 
+
+                scene.remove(hitEnemy);
+                enemies.splice(enemies.indexOf(hitEnemy), 1);
+                
+                // 머리를 맞추면 헤드샷 점수(200), 아니면 100
+                if (hitMesh.position.y === 1.6) score += 200; 
+                else score += 100;
+                
+                scoreUI.innerText = score;
+                
+                createEnemy();
+                if(Math.random() > 0.7) createEnemy(); // 가끔 2마리씩 리스폰
+            }
+        }
+
+        // 10. 게임 루프
+        let prevTime = performance.now();
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const time = performance.now();
+            const delta = (time - prevTime) / 1000;
+
+            if (document.pointerLockElement === document.body) {
+                
+                // --- 조준(줌인) 애니메이션 ---
+                const targetFOV = isAiming ? 40 : 75; // 조준 시 시야각 좁아짐(줌)
+                camera.fov += (targetFOV - camera.fov) * 0.15;
+                camera.updateProjectionMatrix();
+
+                // 총의 위치 이동 (화면 중앙으로 가져옴)
+                const targetGunX = isAiming ? 0 : 0.15;
+                const targetGunY = isAiming ? -0.1 : -0.15;
+                
+                gunGroup.position.x += (targetGunX - gunGroup.position.x) * 0.15;
+                gunGroup.position.y += (targetGunY - gunGroup.position.y) * 0.15;
+
+                // 조준 시 크로스헤어 투명하게 만들기
+                crosshair.style.opacity = isAiming ? 0 : 1;
+
+                // --- 연사 로직 ---
+                if (isShooting && time - lastShootTime > fireRate) {
+                    shoot();
+                    lastShootTime = time;
+                }
+
+                // --- 이동 로직 ---
+                velocity.x -= velocity.x * 10.0 * delta;
+                velocity.z -= velocity.z * 10.0 * delta;
+
+                direction.z = Number(moveForward) - Number(moveBackward);
+                // A는 왼쪽(-), D는 오른쪽(+)
+                direction.x = Number(moveRight) - Number(moveLeft);
+                direction.normalize();
+
+                // 조준 중일 때는 이동 속도 감소
+                const moveSpeed = isAiming ? 50.0 : 100.0;
+
+                if (moveForward || moveBackward) velocity.z -= direction.z * moveSpeed * delta;
+                if (moveLeft || moveRight) velocity.x -= direction.x * moveSpeed * delta;
+
+                yawObject.translateX(velocity.x * delta);
+                yawObject.translateZ(velocity.z * delta);
+
+                // --- 사람(적) 애니메이션 ---
+                enemies.forEach(enemy => {
+                    const data = enemy.userData;
+                    data.bobbing += delta * 5;
+                    // 천천히 주변을 배회하게 함
+                    enemy.position.x += Math.cos(data.angle) * data.speed * delta;
+                    enemy.position.z += Math.sin(data.angle) * data.speed * delta;
+                    
+                    // 걸을 때 씰룩거리는 느낌
+                    enemy.position.y = Math.abs(Math.sin(data.bobbing)) * 0.1;
+
+                    // 플레이어 쪽을 쳐다보게 함
+                    enemy.lookAt(yawObject.position.x, enemy.position.y, yawObject.position.z);
+                });
+            }
+
+            renderer.render(scene, camera);
+            prevTime = time;
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
